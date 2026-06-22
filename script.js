@@ -1,4 +1,5 @@
 const { PDFDocument } = PDFLib;
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
 // DOM Elements
 const dropzone = document.getElementById('dropzone');
@@ -12,9 +13,14 @@ const previewModal = document.getElementById('preview-modal');
 const closeModalBtn = document.getElementById('close-modal');
 const modalBody = document.getElementById('modal-body');
 const modalTitle = document.getElementById('modal-title');
+const modalFooter = document.getElementById('modal-footer');
+const savePagesBtn = document.getElementById('save-pages-btn');
 
 // State
 let selectedFiles = [];
+let currentPreviewId = null;
+let currentPdfDocument = null; // from pdf.js
+let previewSortable = null;
 
 // Initialize SortableJS
 new Sortable(fileList, {
@@ -22,7 +28,6 @@ new Sortable(fileList, {
   handle: '.drag-handle',
   ghostClass: 'sortable-ghost',
   onEnd: function (evt) {
-    // Reorder the internal array based on drag & drop
     const itemEl = evt.item;
     const oldIndex = evt.oldIndex;
     const newIndex = evt.newIndex;
@@ -34,7 +39,7 @@ new Sortable(fileList, {
   },
 });
 
-// Event Listeners for Drag and Drop
+// Drag and Drop
 ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
   dropzone.addEventListener(eventName, preventDefaults, false);
 });
@@ -58,18 +63,16 @@ function preventDefaults(e) {
 
 dropzone.addEventListener('drop', (e) => {
   const dt = e.dataTransfer;
-  const files = dt.files;
-  handleFiles(files);
+  handleFiles(dt.files);
 });
 
 fileInput.addEventListener('change', (e) => {
   handleFiles(e.target.files);
-  // Reset input so the same file can be selected again if needed
   fileInput.value = '';
 });
 
 // Handle incoming files
-function handleFiles(files) {
+async function handleFiles(files) {
   const newFiles = Array.from(files).filter(file => {
     const validTypes = ['image/jpeg', 'image/png', 'image/jpg', 'application/pdf'];
     if (!validTypes.includes(file.type)) {
@@ -80,25 +83,44 @@ function handleFiles(files) {
   });
 
   if (newFiles.length === 0) return;
+  
+  loadingOverlay.style.display = 'flex';
 
-  newFiles.forEach(file => {
-    const id = 'file_' + Math.random().toString(36).substr(2, 9);
-    const type = file.type.includes('pdf') ? 'pdf' : file.type.split('/')[1];
-    
-    selectedFiles.push({
-      id,
-      file,
-      type,
-      name: file.name,
-      size: file.size,
-      url: URL.createObjectURL(file)
-    });
-  });
+  try {
+    for (const file of newFiles) {
+      const id = 'file_' + Math.random().toString(36).substr(2, 9);
+      const type = file.type.includes('pdf') ? 'pdf' : file.type.split('/')[1];
+      
+      let pageIndices = null;
+      let pageCount = 1;
 
+      if (type === 'pdf') {
+        const arrayBuffer = await file.arrayBuffer();
+        const pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+        pageCount = pdfDoc.getPageCount();
+        pageIndices = Array.from({length: pageCount}, (_, i) => i);
+      }
+      
+      selectedFiles.push({
+        id,
+        file,
+        type,
+        name: file.name,
+        size: file.size,
+        url: URL.createObjectURL(file),
+        pageIndices,
+        pageCount
+      });
+    }
+  } catch(err) {
+    console.error(err);
+    alert("Error reading some files.");
+  }
+
+  loadingOverlay.style.display = 'none';
   renderFileList();
 }
 
-// Render the UI list of files
 function renderFileList() {
   fileList.innerHTML = '';
   
@@ -113,13 +135,14 @@ function renderFileList() {
     li.className = 'file-item';
     li.dataset.id = fileData.id;
 
-    // Determine icon
     let iconHtml = '';
     if (fileData.type === 'pdf') {
       iconHtml = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>`;
     } else {
       iconHtml = `<img src="${fileData.url}" alt="${fileData.name}">`;
     }
+
+    const metaExtra = fileData.type === 'pdf' ? ` • ${fileData.pageIndices.length} Page(s)` : '';
 
     li.innerHTML = `
       <div class="drag-handle" title="Drag to reorder">
@@ -130,10 +153,10 @@ function renderFileList() {
       </div>
       <div class="file-info">
         <div class="file-name" title="${fileData.name}">${fileData.name}</div>
-        <div class="file-meta">${formatBytes(fileData.size)} • ${fileData.type.toUpperCase()}</div>
+        <div class="file-meta">${formatBytes(fileData.size)} • ${fileData.type.toUpperCase()}${metaExtra}</div>
       </div>
       <div class="item-actions">
-        <button class="btn-icon" onclick="previewFile('${fileData.id}')" title="Preview">
+        <button class="btn-icon" onclick="previewFile('${fileData.id}')" title="Preview & Edit">
           <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
         </button>
         <button class="btn-icon danger" onclick="removeFile('${fileData.id}')" title="Remove">
@@ -145,7 +168,6 @@ function renderFileList() {
   });
 }
 
-// Format bytes helper
 function formatBytes(bytes, decimals = 2) {
   if (bytes === 0) return '0 Bytes';
   const k = 1024;
@@ -155,7 +177,6 @@ function formatBytes(bytes, decimals = 2) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 }
 
-// Actions exposed to global scope for inline onclick handlers
 window.removeFile = function(id) {
   const index = selectedFiles.findIndex(f => f.id === id);
   if (index !== -1) {
@@ -165,31 +186,125 @@ window.removeFile = function(id) {
   }
 }
 
-window.previewFile = function(id) {
+window.removePdfPage = function(btnEl) {
+  const itemEl = btnEl.closest('.pdf-page-item');
+  if (itemEl && itemEl.parentNode) {
+    itemEl.parentNode.removeChild(itemEl);
+  }
+}
+
+window.previewFile = async function(id) {
   const fileData = selectedFiles.find(f => f.id === id);
   if(!fileData) return;
   
+  currentPreviewId = id;
   modalTitle.textContent = fileData.name;
+  modalBody.innerHTML = '';
+  modalFooter.style.display = 'none';
   
+  previewModal.classList.add('active');
+
   if(fileData.type === 'pdf') {
-    modalBody.innerHTML = `<iframe src="${fileData.url}#toolbar=0" class="preview-pdf"></iframe>`;
+    modalFooter.style.display = 'flex';
+    modalBody.innerHTML = '<div style="text-align: center; width: 100%;"><div class="spinner" style="margin: 0 auto;"></div><p style="margin-top: 1rem; color: var(--text-secondary);">Rendering pages...</p></div>';
+    
+    try {
+      const loadingTask = pdfjsLib.getDocument(fileData.url);
+      currentPdfDocument = await loadingTask.promise;
+      
+      const grid = document.createElement('div');
+      grid.className = 'pdf-pages-grid';
+      grid.id = 'pdf-pages-grid';
+      
+      for (let i = 0; i < fileData.pageIndices.length; i++) {
+        const originalPageIndex = fileData.pageIndices[i];
+        const page = await currentPdfDocument.getPage(originalPageIndex + 1); // pdf.js is 1-indexed
+        
+        const viewport = page.getViewport({ scale: 1 });
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext('2d');
+        canvas.className = 'pdf-page-canvas';
+        
+        // Target a thumbnail width of around 200px
+        const scale = 200 / viewport.width;
+        const scaledViewport = page.getViewport({ scale });
+        
+        canvas.width = scaledViewport.width;
+        canvas.height = scaledViewport.height;
+        
+        await page.render({
+          canvasContext: context,
+          viewport: scaledViewport
+        }).promise;
+        
+        const item = document.createElement('div');
+        item.className = 'pdf-page-item';
+        item.dataset.pageIndex = originalPageIndex;
+        item.innerHTML = `
+          <button class="pdf-page-remove" onclick="removePdfPage(this)" title="Remove Page">
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+          <div class="pdf-page-number">${i + 1}</div>
+        `;
+        item.appendChild(canvas);
+        grid.appendChild(item);
+      }
+      
+      modalBody.innerHTML = '';
+      modalBody.appendChild(grid);
+      
+      if (previewSortable) {
+        previewSortable.destroy();
+      }
+      previewSortable = new Sortable(grid, {
+        animation: 150,
+        ghostClass: 'sortable-ghost',
+        onEnd: function () {
+          // Update the visible page numbers after drag
+          const items = grid.querySelectorAll('.pdf-page-item');
+          items.forEach((el, index) => {
+            const numEl = el.querySelector('.pdf-page-number');
+            if (numEl) numEl.textContent = index + 1;
+          });
+        }
+      });
+      
+    } catch(err) {
+      console.error(err);
+      modalBody.innerHTML = '<p style="color: var(--danger-color);">Error rendering PDF pages.</p>';
+    }
   } else {
     modalBody.innerHTML = `<img src="${fileData.url}" class="preview-image">`;
   }
-  
-  previewModal.classList.add('active');
 }
+
+// Save custom page order for PDF
+savePagesBtn.addEventListener('click', () => {
+  if (!currentPreviewId) return;
+  const fileData = selectedFiles.find(f => f.id === currentPreviewId);
+  if (!fileData || fileData.type !== 'pdf') return;
+  
+  const grid = document.getElementById('pdf-pages-grid');
+  if (grid) {
+    const items = grid.querySelectorAll('.pdf-page-item');
+    const newIndices = Array.from(items).map(item => parseInt(item.dataset.pageIndex, 10));
+    fileData.pageIndices = newIndices;
+    renderFileList(); // Update UI to reflect new page count
+  }
+  
+  closeModalBtn.click();
+});
 
 // Modal handling
 closeModalBtn.addEventListener('click', () => {
   previewModal.classList.remove('active');
-  // Clear iframe/image to free memory
   setTimeout(() => {
     modalBody.innerHTML = '';
+    currentPreviewId = null;
+    currentPdfDocument = null;
   }, 200);
 });
 
-// Close modal on outside click
 previewModal.addEventListener('click', (e) => {
   if (e.target === previewModal) {
     closeModalBtn.click();
@@ -212,8 +327,14 @@ mergeBtn.addEventListener('click', async () => {
       const arrayBuffer = await fileData.file.arrayBuffer();
 
       if (fileData.type === 'pdf') {
-        const pdf = await PDFDocument.load(arrayBuffer);
-        const copiedPages = await mergedPdf.copyPages(pdf, pdf.getPageIndices());
+        if (fileData.pageIndices && fileData.pageIndices.length === 0) {
+          continue; // All pages were removed from this PDF
+        }
+        
+        const pdf = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+        // Use custom pageIndices or fallback to all pages if null
+        const indicesToCopy = fileData.pageIndices || pdf.getPageIndices();
+        const copiedPages = await mergedPdf.copyPages(pdf, indicesToCopy);
         copiedPages.forEach((page) => mergedPdf.addPage(page));
       } else if (['png', 'jpeg', 'jpg'].includes(fileData.type)) {
         let image;

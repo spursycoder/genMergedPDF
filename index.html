@@ -16,6 +16,7 @@
   <!-- Libraries -->
   <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 </head>
 <body>
   <div class="app-container">
@@ -74,6 +75,9 @@
       </div>
       <div class="modal-body" id="modal-body">
         <!-- Preview content will be injected here -->
+      </div>
+      <div class="modal-footer" id="modal-footer" style="display: none;">
+        <button id="save-pages-btn" class="btn-primary">Save Page Order</button>
       </div>
     </div>
   </div>
